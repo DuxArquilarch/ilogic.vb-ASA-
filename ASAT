@@ -1,0 +1,76 @@
+AddReference "System.Windows.Forms"
+Imports System.Globalization
+
+' --- 1. SELEÇÃO DO ARQUIVO .DAT ---
+Dim oFileDlg As Inventor.FileDialog
+ThisApplication.CreateFileDialog(oFileDlg)
+oFileDlg.Filter = "Arquivos de Perfil (*.dat;*.txt)|*.dat;*.txt"
+oFileDlg.ShowOpen()
+If String.IsNullOrEmpty(oFileDlg.FileName) Then Return
+
+' --- 2. PARÂMETROS DA ASA ---
+Dim sCordaR As String = InputBox("Corda na Raiz (mm):", "Projeto de Asa", "600")
+Dim sCordaP As String = InputBox("Corda na Ponta (mm):", "Projeto de Asa", "600")
+Dim sZPos As String = InputBox("Envergadura / Comprimento (mm):", "Projeto de Asa", "4000")
+
+If sCordaR = "" Or sCordaP = "" Or sZPos = "" Then Return
+
+Dim cordaRaiz As Double = CDbl(sCordaR)
+Dim cordaPonta As Double = CDbl(sCordaP)
+Dim envergadura As Double = CDbl(sZPos)
+
+' --- 3. CONFIGURAÇÕES DO DOCUMENTO ---
+Dim oPartDoc As PartDocument = ThisApplication.ActiveDocument
+Dim oCompDef As PartComponentDefinition = oPartDoc.ComponentDefinition
+Dim oTG As TransientGeometry = ThisApplication.TransientGeometry
+Dim oLoftSections As ObjectCollection = ThisApplication.TransientObjects.CreateObjectCollection
+
+' --- 4. LOOP PARA CRIAR OS DOIS PERFIS ---
+For i As Integer = 0 To 1
+    Dim atualCorda As Double = If(i = 0, cordaRaiz, cordaPonta)
+    Dim atualZ As Double = If(i = 0, 0, envergadura)
+    
+    Dim oPlane As WorkPlane
+    If atualZ = 0 Then
+        oPlane = oCompDef.WorkPlanes.Item(3) 
+    Else
+        oPlane = oCompDef.WorkPlanes.AddByPlaneAndOffset(oCompDef.WorkPlanes.Item(3), atualZ / 10)
+    End If
+    
+    Dim oSketch As PlanarSketch = oCompDef.Sketches.Add(oPlane)
+    Dim oPoints As ObjectCollection = ThisApplication.TransientObjects.CreateObjectCollection
+    Dim lines As String() = System.IO.File.ReadAllLines(oFileDlg.FileName)
+    
+    For Each Line As String In lines
+        Line = Line.Trim()
+        If Line.Length = 0 OrElse Not (Char.IsDigit(Line(0)) Or Line(0) = "-"c Or Line(0) = "."c) Then Continue For
+        Try
+            Dim parts As String() = Line.Split(New Char() {" ", vbTab}, StringSplitOptions.RemoveEmptyEntries)
+            Dim x As Double = (Double.Parse(parts(0), CultureInfo.InvariantCulture) * atualCorda) / 10
+            Dim y As Double = (Double.Parse(parts(1), CultureInfo.InvariantCulture) * atualCorda) / 10
+            oPoints.Add(oTG.CreatePoint2d(x, y))
+        Catch
+        End Try
+    Next
+    
+    If oPoints.Count > 2 Then
+        Dim oSpline As SketchSpline = oSketch.SketchSplines.Add(oPoints)
+        Try
+            oSketch.SketchLines.AddByTwoPoints(oSpline.EndSketchPoint, oSpline.StartSketchPoint)
+        Catch
+        End Try
+        Dim oProfile As Profile = oSketch.Profiles.AddForSolid()
+        oLoftSections.Add(oProfile)
+    End If
+Next
+
+' --- 5. CRIAÇÃO DO LOFT ---
+Try
+    Dim oLoftFeatures As LoftFeatures = oCompDef.Features.LoftFeatures
+    Dim oLoftDefinition As LoftDefinition = oLoftFeatures.CreateLoftDefinition(oLoftSections, PartFeatureOperationEnum.kNewBodyOperation)
+    oLoftFeatures.Add(oLoftDefinition)
+    ThisApplication.ActiveView.Fit
+    MessageBox.Show("Asa gerada com sucesso!", "Sucesso")
+Catch ex As Exception
+    MessageBox.Show("Erro no Loft: " & ex.Message, "Erro")
+End Try
