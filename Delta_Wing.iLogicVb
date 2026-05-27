@@ -1,0 +1,98 @@
+AddReference "System.Windows.Forms"
+
+Imports System.Globalization
+
+' --- 1. SELEÇÃO DO ARQUIVO .DAT ---
+
+Dim oFileDlg As Inventor.FileDialog
+ThisApplication.CreateFileDialog(oFileDlg)
+oFileDlg.Filter = "Arquivos de Perfil (*.dat;*.txt)|*.dat;*.txt"
+oFileDlg.ShowOpen()
+If String.IsNullOrEmpty(oFileDlg.FileName) Then Return
+
+' --- 2. PARÂMETROS DA ASA DELTA ---
+
+Dim sCordaR As String = InputBox("Corda na Raiz (mm):", "Asa Delta", "1200")
+Dim sCordaP As String = InputBox("Corda na Ponta (mm):", "Asa Delta", "80")
+Dim sEnverg As String = InputBox("Envergadura / Semivão (mm):", "Asa Delta", "2000")
+Dim sRecuo  As String = InputBox("Recuo da ponta em X (mm) - define flecha:", "Asa Delta", "1000")
+Dim sNSec   As String = InputBox("Nº de seções intermediárias:", "Asa Delta", "3")
+
+If sCordaR = "" Or sCordaP = "" Or sEnverg = "" Or sRecuo = "" Or sNSec = "" Then Return
+
+Dim cordaRaiz    As Double = CDbl(sCordaR)
+Dim cordaPonta   As Double = CDbl(sCordaP)
+Dim envergadura  As Double = CDbl(sEnverg)
+Dim recuoPonta   As Double = CDbl(sRecuo)    ' leading edge sweep offset in X at tip
+Dim nIntermed    As Integer = CInt(sNSec)
+
+' Total number of sections: root + intermediate + tip
+Dim nSecoes As Integer = nIntermed + 2
+
+' --- 3. CONFIGURAÇÕES DO DOCUMENTO ---
+
+Dim oPartDoc  As PartDocument          = ThisApplication.ActiveDocument
+Dim oCompDef  As PartComponentDefinition = oPartDoc.ComponentDefinition
+Dim oTG       As TransientGeometry     = ThisApplication.TransientGeometry
+Dim oLoftSec  As ObjectCollection      = ThisApplication.TransientObjects.CreateObjectCollection
+
+' --- 4. LOOP PARA CRIAR AS SEÇÕES ---
+
+For i As Integer = 0 To nSecoes - 1
+
+    Dim t As Double = CDbl(i) / CDbl(nSecoes - 1)   ' 0 = raiz, 1 = ponta
+
+    ' Linear interpolation: chord and sweep offset
+    Dim corda   As Double = cordaRaiz + t * (cordaPonta - cordaRaiz)
+    Dim zPos    As Double = t * envergadura          ' spanwise position (Z)
+    Dim xOffset As Double = t * recuoPonta           ' leading edge swept back in X
+
+    ' Create work plane at zPos offset from XY plane (plane 3)
+    Dim oPlane As WorkPlane
+    If zPos = 0 Then
+        oPlane = oCompDef.WorkPlanes.Item(3)
+    Else
+        oPlane = oCompDef.WorkPlanes.AddByPlaneAndOffset(oCompDef.WorkPlanes.Item(3), zPos / 10)
+    End If
+
+    Dim oSketch As PlanarSketch = oCompDef.Sketches.Add(oPlane)
+    Dim oPoints As ObjectCollection = ThisApplication.TransientObjects.CreateObjectCollection
+
+    Dim lines As String() = System.IO.File.ReadAllLines(oFileDlg.FileName)
+
+    For Each ln As String In lines
+        ln = ln.Trim()
+        If ln.Length = 0 OrElse Not (Char.IsDigit(ln(0)) Or ln(0) = "-"c Or ln(0) = "."c) Then Continue For
+        Try
+            Dim parts As String() = ln.Split(New Char() {" "c, vbTab}, StringSplitOptions.RemoveEmptyEntries)
+            ' xOffset shifts the whole profile in X to simulate leading edge sweep
+            Dim x As Double = (Double.Parse(parts(0), CultureInfo.InvariantCulture) * corda + xOffset) / 10
+            Dim y As Double = (Double.Parse(parts(1), CultureInfo.InvariantCulture) * corda) / 10
+            oPoints.Add(oTG.CreatePoint2d(x, y))
+        Catch
+        End Try
+    Next
+
+    If oPoints.Count > 2 Then
+        Dim oSpline As SketchSpline = oSketch.SketchSplines.Add(oPoints)
+        Try
+            oSketch.SketchLines.AddByTwoPoints(oSpline.EndSketchPoint, oSpline.StartSketchPoint)
+        Catch
+        End Try
+        Dim oProfile As Profile = oSketch.Profiles.AddForSolid()
+        oLoftSec.Add(oProfile)
+    End If
+
+Next
+
+' --- 5. CRIAÇÃO DO LOFT ---
+
+Try
+    Dim oLoftFeatures  As LoftFeatures  = oCompDef.Features.LoftFeatures
+    Dim oLoftDef       As LoftDefinition = oLoftFeatures.CreateLoftDefinition(oLoftSec, PartFeatureOperationEnum.kNewBodyOperation)
+    oLoftFeatures.Add(oLoftDef)
+    ThisApplication.ActiveView.Fit
+    MessageBox.Show("Asa delta gerada com sucesso!", "Sucesso")
+Catch ex As Exception
+    MessageBox.Show("Erro no Loft: " & ex.Message, "Erro")
+End Try
